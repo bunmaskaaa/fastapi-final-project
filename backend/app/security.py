@@ -1,76 +1,72 @@
 from datetime import datetime, timedelta, timezone
-from typing import Optional, Dict, Any
+from typing import Optional
 
 from jose import JWTError, jwt
 from passlib.context import CryptContext
-from pydantic import BaseModel
-import os
 
-# Password hashing context
+from . import schemas
+
+# Password hashing configuration
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
-# JWT settings
-SECRET_KEY = os.getenv("SECRET_KEY", "change-me")
+# JWT configuration (for this project a hard-coded secret is fine)
+SECRET_KEY = "super-secret-key-change-me"
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 60
 
 
-class TokenData(BaseModel):
-    user_id: int
-
+# -----------------------------------------------------------------------------
+# PASSWORD HASHING / VERIFICATION
+# -----------------------------------------------------------------------------
 
 def hash_password(password: str) -> str:
-    """Hash a plaintext password using bcrypt."""
+    """Hash a plain password (used by profile + anywhere else)."""
     return pwd_context.hash(password)
 
 
+def get_password_hash(password: str) -> str:
+    """
+    Backwards-compatible alias.
+    Some files may import get_password_hash, others hash_password.
+    Both do the same thing.
+    """
+    return hash_password(password)
+
+
 def verify_password(plain_password: str, hashed_password: str) -> bool:
-    """Verify a plaintext password against its bcrypt hash."""
+    """Verify that a plain password matches its hash."""
     return pwd_context.verify(plain_password, hashed_password)
 
 
-def create_access_token(
-    data: Optional[Dict[str, Any]] = None,
-    expires_delta: Optional[timedelta] = None,
-    user_id: Optional[int] = None,
-) -> str:
+# -----------------------------------------------------------------------------
+# JWT CREATION / DECODING
+# -----------------------------------------------------------------------------
+
+def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -> str:
     """
-    Create a signed JWT access token.
-
-    You can either:
-    - pass a full `data` dict (must include `sub`), or
-    - pass `user_id`, which will be stored as `sub` in the token.
+    Create a signed JWT containing the given data.
+    Expects `data` to contain a "sub" key with the user_id.
     """
-    to_encode: Dict[str, Any] = {}
-
-    if data:
-        to_encode.update(data)
-
-    if user_id is not None:
-        # standard JWT claim: "sub" = subject (user id)
-        to_encode["sub"] = str(user_id)
-
+    to_encode = data.copy()
     expire = datetime.now(timezone.utc) + (
         expires_delta or timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
     )
-    to_encode["exp"] = expire
-
+    to_encode.update({"exp": expire})
     encoded_jwt = jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
     return encoded_jwt
 
 
-def decode_access_token(token: str) -> TokenData:
+def decode_access_token(token: str) -> schemas.TokenData:
     """
-    Decode a JWT and return TokenData with the user_id.
-    Raises JWTError if the token is invalid/expired.
+    Decode a JWT and return TokenData with user_id.
+    Raises JWTError if token is invalid/expired.
     """
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
         sub = payload.get("sub")
         if sub is None:
             raise JWTError("Token missing 'sub' claim")
-
-        return TokenData(user_id=int(sub))
+        return schemas.TokenData(user_id=int(sub))
     except JWTError:
-        # Let the caller (get_current_user) turn this into a 401
+        # Let caller handle the JWTError (dependencies.py will turn it into 401)
         raise

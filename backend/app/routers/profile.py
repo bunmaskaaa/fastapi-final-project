@@ -1,26 +1,36 @@
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from .. import models, schemas
 from ..database import get_db
 from ..dependencies import get_current_user
-from ..security import hash_password, verify_password
+from ..security import verify_password, hash_password
 
-# This router will be mounted in main.py with prefix="/profile"
-# So the final paths will be:
-#   GET  /profile/me
-#   PUT  /profile/me
-#   POST /profile/change-password
-router = APIRouter(tags=["profile"])
+router = APIRouter()
 
 
 @router.get("/me", response_model=schemas.UserOut)
-def read_profile(current_user: models.User = Depends(get_current_user)):
+def read_profile(
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
     """
-    Return the currently authenticated user's basic profile.
+    Return the current user's profile.
+
+    Used by:
+    - test_read_profile
     """
-    return current_user
+    user = (
+        db.query(models.User)
+        .filter(models.User.id == current_user.id)
+        .first()
+    )
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="User not found",
+        )
+    return user
 
 
 @router.put("/me", response_model=schemas.UserOut)
@@ -30,46 +40,67 @@ def update_profile(
     current_user: models.User = Depends(get_current_user),
 ):
     """
-    Update the authenticated user's email / username.
-    All fields are optional; only provided ones are updated.
+    Update the current user's email/username.
+
+    Used by:
+    - test_update_profile
     """
+    user = (
+        db.query(models.User)
+        .filter(models.User.id == current_user.id)
+        .first()
+    )
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="User not found",
+        )
+
     if user_update.email is not None:
-        current_user.email = user_update.email
+        user.email = user_update.email
     if user_update.username is not None:
-        current_user.username = user_update.username
+        user.username = user_update.username
 
-    db.add(current_user)
+    db.add(user)
     db.commit()
-    db.refresh(current_user)
-    return current_user
+    db.refresh(user)
+    return user
 
 
-class PasswordChange(BaseModel):
-    current_password: str
-    new_password: str
-
-
-@router.post("/change-password")
+@router.put("/me/password", status_code=status.HTTP_204_NO_CONTENT)
 def change_password(
-    payload: PasswordChange,
+    password_data: schemas.PasswordChange,
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user),
 ):
     """
-    Change password for the authenticated user.
-    Verifies the current password and then stores a new hashed password.
+    Change the current user's password.
+
+    Expected behavior in tests:
+    - Success: 204 NO CONTENT
+    - Wrong old password: 400 BAD REQUEST
     """
-    # Verify existing password
-    if not verify_password(payload.current_password, current_user.hashed_password):
+    user = (
+        db.query(models.User)
+        .filter(models.User.id == current_user.id)
+        .first()
+    )
+    if not user:
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Current password is incorrect",
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="User not found",
         )
 
-    # Hash and set new password
-    current_user.hashed_password = hash_password(payload.new_password)
+    # Verify old password
+    if not verify_password(password_data.old_password, user.hashed_password):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Old password is incorrect",
+        )
 
-    db.add(current_user)
+    # Set new password
+    user.hashed_password = hash_password(password_data.new_password)
+    db.add(user)
     db.commit()
-
-    return {"detail": "Password changed successfully"}
+    # 204: No content, so we don't return anything
+    return

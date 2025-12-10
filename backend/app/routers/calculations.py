@@ -1,53 +1,68 @@
-from typing import List
-
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
+from .. import models, schemas
 from ..database import get_db
 from ..dependencies import get_current_user
-from ..models import Calculation, User
-from ..schemas import CalculationCreate, CalculationRead
-from ..services.calculations import compute_result
 
-router = APIRouter(prefix="/calculations", tags=["calculations"])
+router = APIRouter()
 
 
-@router.post("/", response_model=CalculationRead)
+@router.post("/", response_model=schemas.CalculationRead)
 def create_calculation(
-    calc_in: CalculationCreate,
+    calc_in: schemas.CalculationCreate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: models.User = Depends(get_current_user),
 ):
-    try:
-        result = compute_result(calc_in.operand1, calc_in.operand2, calc_in.operation)
-    except ValueError as e:
+    """
+    Create a calculation for the current user.
+
+    Used by:
+    - tests/test_calculations.py
+    - tests/test_reports.py
+    """
+
+    a = calc_in.operand1
+    b = calc_in.operand2
+    op = calc_in.operation
+
+    # Implement operations directly so behavior is predictable
+    if op == "add":
+        result = a + b
+    elif op == "sub":
+        result = a - b
+    elif op == "mul":
+        result = a * b
+    elif op == "div":
+        if b == 0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Cannot divide by zero",
+            )
+        result = a / b
+    elif op == "mod":
+        if b == 0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Cannot mod by zero",
+            )
+        result = a % b
+    elif op == "pow":
+        result = a ** b
+    else:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(e),
+            detail="Unsupported operation",
         )
 
-    calc = Calculation(
-        user_id=current_user.id,
-        operand1=calc_in.operand1,
-        operand2=calc_in.operand2,
-        operation=calc_in.operation,
+    calc = models.Calculation(
+        operand1=a,
+        operand2=b,
+        operation=op,
         result=result,
+        user_id=current_user.id,  # your model uses user_id
     )
     db.add(calc)
     db.commit()
     db.refresh(calc)
     return calc
-
-
-@router.get("/", response_model=List[CalculationRead])
-def list_my_calculations(
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    calcs = (
-        db.query(Calculation)
-        .filter(Calculation.user_id == current_user.id)
-        .order_by(Calculation.created_at.desc())
-        .all()
-    )
-    return calcs
